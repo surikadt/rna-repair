@@ -6,13 +6,20 @@ from problem import BASES, PAIRS, Edits, Instance, pairs
 
 
 class CompatibleSpace:
-    def __init__(self, instance: Instance, max_edits: int) -> None:
+    def __init__(
+        self, instance: Instance, max_edits: int, allowed: frozenset[int] | None = None
+    ) -> None:
         target_pairs = sorted(pairs(instance.target))
         paired = {i for pair in target_pairs for i in pair}
         sites = [*target_pairs, *((i,) for i in range(len(instance.damaged)) if i not in paired)]
         self.blocks: list[list[Edits]] = []
         for block in sites:
-            choices = [instance.damaged[i] if i in instance.frozen else BASES for i in block]
+            choices = [
+                instance.damaged[i]
+                if i in instance.frozen or allowed is not None and i not in allowed
+                else BASES
+                for i in block
+            ]
             options: list[Edits] = []
             for bases in itertools.product(*choices):
                 if len(block) == 2 and "".join(bases) not in PAIRS:

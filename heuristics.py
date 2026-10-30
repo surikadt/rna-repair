@@ -1,4 +1,5 @@
 import json
+import math
 import random
 import time
 from dataclasses import dataclass
@@ -7,9 +8,18 @@ from typing import Literal, TextIO
 import RNA
 
 from candidates import CompatibleSpace
-from problem import Edits, Instance, mutate, pairs
+from problem import BASES, PAIRS, Edits, Instance, mutate, pairs
 
-Method = Literal["random", "local"]
+Method = Literal["random", "local", "energy", "partner", "greedy", "beam", "portfolio"]
+METHODS: tuple[Method, ...] = (
+    "random",
+    "local",
+    "energy",
+    "partner",
+    "greedy",
+    "beam",
+    "portfolio",
+)
 
 
 @dataclass(frozen=True)
@@ -27,15 +37,52 @@ def fold(sequence: str) -> Fold:
 
 
 class Oracle:
-    def __init__(self, instance_id: str, method: str, budget: int, trace: TextIO) -> None:
+    def __init__(
+        self,
+        instance_id: str,
+        method: str,
+        budget: int,
+        trace: TextIO,
+        portfolio_budget: int | None = None,
+    ) -> None:
         self.instance_id = instance_id
         self.method = method
         self.budget = budget
         self.trace = trace
+        self.portfolio_budget = portfolio_budget
         self.cache: dict[str, Fold] = {}
+        self.energy_cache: dict[tuple[str, str], int] = {}
         self.calls = 0
         self.hits = 0
         self.fold_seconds = 0.0
+        self.energy_calls = 0
+        self.energy_hits = 0
+        self.energy_seconds = 0.0
+
+    def record(self, sequence: str, result: Fold, cached: bool, kind: str, phase: str) -> None:
+        self.trace.write(
+            json.dumps(
+                {
+                    "instance_id": self.instance_id,
+                    "method": "portfolio" if self.portfolio_budget is not None else self.method,
+                    "component": self.method if self.portfolio_budget is not None else "",
+                    "budget": self.portfolio_budget
+                    if self.portfolio_budget is not None
+                    else self.budget,
+                    "allocation": self.budget,
+                    "phase": phase,
+                    "kind": kind,
+                    "fold_index": self.calls,
+                    "energy_index": self.energy_calls,
+                    "cached": cached,
+                    "sequence": sequence,
+                    "structure": result.structure,
+                    "energy": result.energy,
+                }
+            )
+            + "\n"
+        )
+        self.trace.flush()
 
     def get(self, sequence: str, phase: str = "search") -> Fold:
         cached = sequence in self.cache
@@ -50,24 +97,164 @@ class Oracle:
             self.fold_seconds += time.perf_counter() - start
             self.cache[sequence] = result
             self.calls += 1
-        self.trace.write(
-            json.dumps(
-                {
-                    "instance_id": self.instance_id,
-                    "method": self.method,
-                    "budget": self.budget,
-                    "phase": phase,
-                    "fold_index": self.calls,
-                    "cached": cached,
-                    "sequence": sequence,
-                    "structure": result.structure,
-                    "energy": result.energy,
-                }
-            )
-            + "\n"
-        )
-        self.trace.flush()
+        self.record(sequence, result, cached, "mfe", phase)
         return result
+
+    def energy(self, sequence: str, structure: str) -> int:
+        key = sequence, structure
+        cached = key in self.energy_cache
+        if cached:
+            self.energy_hits += 1
+            energy = self.energy_cache[key]
+        else:
+            start = time.perf_counter()
+            settings = RNA.md()
+            settings.temperature = 37.0
+            settings.dangles = 2
+            value = RNA.fold_compound(sequence, settings, RNA.OPTION_EVAL_ONLY).eval_structure(
+                structure
+            )
+            energy = int(round(100 * value))
+            self.energy_seconds += time.perf_counter() - start
+            self.energy_cache[key] = energy
+            self.energy_calls += 1
+        self.record(sequence, Fold(structure, energy / 100), cached, "energy", "scoring")
+        return energy
+
+
+class Ranking:
+    def __init__(self, instance: Instance, damaged: Fold, oracle: Oracle) -> None:
+        self.instance = instance
+        self.damaged = damaged
+        self.oracle = oracle
+        self.target_pairs = pairs(instance.target)
+        self.gained = pairs(damaged.structure) - self.target_pairs
+        self.lost = self.target_pairs - pairs(damaged.structure)
+        self.lost_positions = frozenset(i for pair in self.lost for i in pair)
+        partners = {i: j for a, b in self.target_pairs for i, j in ((a, b), (b, a))}
+        self.focus = (
+            instance.frozen
+            | {partners[i] for i in instance.frozen if i in partners}
+            | {i for pair in self.gained | self.lost for i in pair}
+        )
+
+    def structural(self, edits: Edits) -> tuple[int, int, int, Edits]:
+        sequence = mutate(self.instance.damaged, edits)
+        killed = sum(sequence[i] + sequence[j] not in PAIRS for i, j in self.gained)
+        covered = sum(i in self.lost_positions for i, _ in edits)
+        distance = sum(min(abs(i - j) for j in self.focus) for i, _ in edits)
+        return -killed, -covered, distance, edits
+
+    def energy(self, edits: Edits) -> tuple[int, int, float, int, int, Edits]:
+        structural = self.structural(edits)
+        sequence = mutate(self.instance.damaged, edits)
+        energy = self.oracle.energy(sequence, self.instance.target)
+        gap = (
+            energy - self.oracle.energy(sequence, self.damaged.structure)
+            if structural[0] == 0
+            else -math.inf
+        )
+        return structural[0], structural[1], gap, energy, structural[2], edits
+
+    def neighbors(self, edits: Edits, max_edits: int) -> list[Edits]:
+        immutable = self.instance.frozen | {i for i, _ in edits}
+        candidates: list[Edits] = []
+        for i, current in enumerate(self.instance.damaged):
+            if i in immutable:
+                continue
+            for base in BASES:
+                if base == current:
+                    continue
+                proposed = tuple(sorted((*edits, (i, base))))
+                sequence = mutate(self.instance.damaged, proposed)
+                fixed = immutable | {i}
+                broken = [
+                    (a, b) for a, b in self.target_pairs if sequence[a] + sequence[b] not in PAIRS
+                ]
+                if len(broken) > max_edits - len(proposed):
+                    continue
+                if any(a in fixed and b in fixed for a, b in broken):
+                    continue
+                candidates.append(proposed)
+        candidates.sort(key=self.structural)
+        return candidates
+
+
+@dataclass(frozen=True)
+class Outcome:
+    repair: Edits | None
+    reason: str
+
+
+def greedy(ranking: Ranking, max_edits: int) -> Outcome:
+    instance, oracle = ranking.instance, ranking.oracle
+    edits: Edits = ()
+    distance = len(pairs(ranking.damaged.structure) ^ ranking.target_pairs)
+    while len(edits) < max_edits:
+        best = edits
+        best_distance = distance
+        for candidate in ranking.neighbors(edits, max_edits):
+            if oracle.calls >= oracle.budget:
+                return Outcome(None, "fold_budget")
+            result = oracle.get(mutate(instance.damaged, candidate))
+            candidate_distance = len(pairs(result.structure) ^ ranking.target_pairs)
+            if candidate_distance == 0:
+                return Outcome(candidate, "witness")
+            if candidate_distance < best_distance:
+                best, best_distance = candidate, candidate_distance
+        if best == edits:
+            return Outcome(None, "greedy_local_minimum")
+        edits, distance = best, best_distance
+    return Outcome(None, "edit_budget")
+
+
+def beam(ranking: Ranking, max_edits: int, width: int, expansions: int) -> Outcome:
+    instance, oracle = ranking.instance, ranking.oracle
+
+    def score(edits: Edits, result: Fold) -> tuple[int, int, float, int, Edits]:
+        sequence = mutate(instance.damaged, edits)
+        broken = sum(sequence[i] + sequence[j] not in PAIRS for i, j in ranking.target_pairs)
+        gap = (
+            oracle.energy(sequence, instance.target) - int(round(100 * result.energy))
+            if not broken
+            else math.inf
+        )
+        return broken, len(pairs(result.structure) ^ ranking.target_pairs), gap, len(edits), edits
+
+    frontier: list[tuple[tuple[int, int, float, int, Edits], Edits]] = [
+        (score((), ranking.damaged), ())
+    ]
+    neighbors: dict[Edits, list[Edits]] = {}
+    cursors: dict[Edits, int] = {}
+    seen: set[Edits] = {()}
+    while frontier and oracle.calls < oracle.budget:
+        frontier = sorted(frontier)[:width]
+        state = frontier[0]
+        _, edits = state
+        if edits not in neighbors:
+            neighbors[edits] = ranking.neighbors(edits, max_edits)
+            cursors[edits] = 0
+        candidates = neighbors[edits]
+        new_states = []
+        for _ in range(expansions):
+            index = cursors[edits]
+            while index < len(candidates) and candidates[index] in seen:
+                index += 1
+            cursors[edits] = index
+            if index >= len(candidates) or oracle.calls >= oracle.budget:
+                break
+            candidate = candidates[index]
+            cursors[edits] += 1
+            seen.add(candidate)
+            result = oracle.get(mutate(instance.damaged, candidate))
+            if result.structure == instance.target:
+                return Outcome(candidate, "witness")
+            if len(candidate) < max_edits:
+                new_states.append((score(candidate, result), candidate))
+        if cursors[edits] >= len(candidates):
+            frontier.remove(state)
+        frontier.extend(new_states)
+    return Outcome(None, "fold_budget" if oracle.calls >= oracle.budget else "beam_exhausted")
 
 
 @dataclass(frozen=True)
@@ -84,9 +271,13 @@ class Result:
     cache_hits: int
     fold_seconds: float
     wall_seconds: float
-    planning_seconds: float
+    overhead_seconds: float
     compatible_counts: tuple[int, ...]
     stop_reason: str
+    energy_evaluations: int
+    energy_cache_hits: int
+    energy_seconds: float
+    components: tuple["Result", ...] = ()
 
 
 def search(
@@ -97,65 +288,126 @@ def search(
     pool_size: int,
     seed: int,
     trace: TextIO,
+    *,
+    beam_width: int = 8,
+    beam_expansions: int = 4,
+    portfolio_budget: int | None = None,
 ) -> Result:
     start = time.perf_counter()
-    oracle = Oracle(instance.id, method, budget, trace)
+    if method == "portfolio":
+        components = []
+        total = 0
+        allocations: tuple[tuple[Method, int], ...] = (
+            ("energy", budget // 2),
+            ("local", budget // 4),
+            ("beam", budget),
+        )
+        for name, allocation in allocations:
+            allocated = min(allocation, budget - total)
+            if allocated < 1:
+                continue
+            component = search(
+                instance,
+                name,
+                allocated,
+                max_edits,
+                pool_size,
+                seed,
+                trace,
+                beam_width=beam_width,
+                beam_expansions=beam_expansions,
+                portfolio_budget=budget,
+            )
+            components.append(component)
+            total += component.folds
+            if component.success:
+                break
+        winner = next((c for c in components if c.success), None)
+        return Result(
+            instance.id,
+            instance.sequence_id,
+            instance.component,
+            method,
+            budget,
+            winner is not None,
+            components[0].disruptive,
+            winner.repair if winner is not None else None,
+            total,
+            sum(c.cache_hits for c in components),
+            sum(c.fold_seconds for c in components),
+            time.perf_counter() - start,
+            sum(c.overhead_seconds for c in components),
+            components[0].compatible_counts,
+            "witness" if winner is not None else "portfolio_exhausted",
+            sum(c.energy_evaluations for c in components),
+            sum(c.energy_cache_hits for c in components),
+            sum(c.energy_seconds for c in components),
+            tuple(components),
+        )
+    oracle = Oracle(instance.id, method, budget, trace, portfolio_budget)
     damaged = oracle.get(instance.damaged)
     disruptive = damaged.structure != instance.target
-    planning_start = time.perf_counter()
     space = CompatibleSpace(instance, max_edits)
-    planning_seconds = time.perf_counter() - planning_start
-    target_pairs = pairs(instance.target)
-    partners = {i: j for a, b in target_pairs for i, j in ((a, b), (b, a))}
-    focus = (
-        instance.frozen
-        | {partners[i] for i in instance.frozen if i in partners}
-        | {i for pair in target_pairs ^ pairs(damaged.structure) for i in pair}
-    )
-    repair: Edits | None = None if disruptive else ()
-    active = [k for k in range(1, max_edits + 1) if space.counts[k]]
-    for index, k in enumerate(active):
-        if repair is not None or oracle.calls >= budget:
-            break
-        planning_start = time.perf_counter()
-        rng = random.Random(f"{seed}:pool:{instance.id}:{k}")
-        candidates = space.pool(k, pool_size, rng)
-        if method == "random":
-            rng.shuffle(candidates)
-        else:
-            candidates.sort(key=lambda es: (sum(min(abs(i - j) for j in focus) for i, _ in es), es))
-        planning_seconds += time.perf_counter() - planning_start
-        quota = max(1, (budget - oracle.calls) // (len(active) - index))
-        before = oracle.calls
-        for edits in candidates:
-            if oracle.calls >= budget or oracle.calls - before >= quota:
+    ranking = Ranking(instance, damaged, oracle)
+    outcome = Outcome(() if not disruptive else None, "witness")
+    if disruptive and not any(space.counts[1:]):
+        outcome = Outcome(None, "no_compatible_candidate_within_edit_budget")
+    elif disruptive and method == "greedy":
+        outcome = greedy(ranking, max_edits)
+    elif disruptive and method == "beam":
+        outcome = beam(ranking, max_edits, beam_width, beam_expansions)
+    elif disruptive:
+        if method == "partner":
+            space = CompatibleSpace(instance, max_edits, allowed=ranking.lost_positions)
+        active = [k for k in range(1, max_edits + 1) if space.counts[k]]
+        outcome = Outcome(None, "candidate_pool_exhausted")
+        for index, k in enumerate(active):
+            if oracle.calls >= budget:
                 break
-            if oracle.get(mutate(instance.damaged, edits)).structure == instance.target:
-                repair = edits
+            rng = random.Random(f"{seed}:pool:{instance.id}:{k}")
+            candidates = space.pool(k, pool_size, rng)
+            if method == "random":
+                rng.shuffle(candidates)
+            elif method == "energy":
+                candidates.sort(key=ranking.energy)
+            elif method == "partner":
+                candidates.sort(key=ranking.structural)
+            else:
+                candidates.sort(
+                    key=lambda es: (sum(min(abs(i - j) for j in ranking.focus) for i, _ in es), es)
+                )
+            quota = max(1, (budget - oracle.calls) // (len(active) - index))
+            before = oracle.calls
+            for edits in candidates:
+                if oracle.calls >= budget or oracle.calls - before >= quota:
+                    break
+                if oracle.get(mutate(instance.damaged, edits)).structure == instance.target:
+                    outcome = Outcome(edits, "witness")
+                    break
+            if outcome.repair is not None:
                 break
-    reason = (
-        "witness"
-        if repair is not None
-        else "no_compatible_candidate_within_edit_budget"
-        if not active
-        else "fold_budget"
-        if oracle.calls >= budget
-        else "candidate_pool_exhausted"
-    )
+        if outcome.repair is None:
+            outcome = Outcome(
+                None, "fold_budget" if oracle.calls >= budget else "candidate_pool_exhausted"
+            )
+    wall_seconds = time.perf_counter() - start
     return Result(
         instance.id,
         instance.sequence_id,
         instance.component,
         method,
         budget,
-        repair is not None,
+        outcome.repair is not None,
         disruptive,
-        repair,
+        outcome.repair,
         oracle.calls,
         oracle.hits,
         oracle.fold_seconds,
-        time.perf_counter() - start,
-        planning_seconds,
+        wall_seconds,
+        wall_seconds - oracle.fold_seconds - oracle.energy_seconds,
         tuple(space.counts),
-        reason,
+        outcome.reason,
+        oracle.energy_calls,
+        oracle.energy_hits,
+        oracle.energy_seconds,
     )

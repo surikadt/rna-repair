@@ -20,7 +20,7 @@ from uuid import uuid4
 
 import RNA
 
-from heuristics import Method, Oracle, Result, search
+from heuristics import METHODS, Method, Oracle, Result, search
 from problem import load_instances, mutate
 
 ROOT = Path(__file__).resolve().parent
@@ -36,6 +36,8 @@ class Config:
     max_edits: int
     pool_size: int
     seed: int
+    beam_width: int = 8
+    beam_expansions: int = 4
 
 
 def main(config: Config) -> Path:
@@ -142,7 +144,14 @@ def main(config: Config) -> Path:
                     "indexing": "zero-based positions in internal objects and repair results",
                     "verification_folds": "separate fresh calls, excluded from search budgets",
                     "wall_time": "includes synchronous trace logging and candidate planning",
-                    "pool_policy": "same uniform feasible candidate pool for both methods",
+                    "schema_version": 2,
+                    "pool_policy": (
+                        "same uniform feasible pool for random/local/energy; partner restricted"
+                    ),
+                    "timing": "overhead_seconds = wall - MFE - energy evaluation; includes logging",
+                    "portfolio": (
+                        "cold half energy, quarter local, remainder beam; unused calls to beam"
+                    ),
                 }
                 (run_dir / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
                 if RNA.__version__ != "2.7.2":
@@ -151,6 +160,8 @@ def main(config: Config) -> Path:
                     raise ValueError("Instance count, pool size and fold budgets must be positive")
                 if config.max_edits not in (1, 2, 3):
                     raise ValueError("Repair budget must be 1, 2 or 3")
+                if min(config.beam_width, config.beam_expansions) < 1:
+                    raise ValueError("Beam width and expansions must be positive")
                 if len(set(config.methods)) != len(config.methods):
                     raise ValueError("Methods must not be repeated")
                 if len(set(config.budgets)) != len(config.budgets):
@@ -185,6 +196,8 @@ def main(config: Config) -> Path:
                                     config.pool_size,
                                     config.seed,
                                     trace,
+                                    beam_width=config.beam_width,
+                                    beam_expansions=config.beam_expansions,
                                 )
                                 output.write(json.dumps(asdict(result)) + "\n")
                                 output.flush()
@@ -231,6 +244,10 @@ def main(config: Config) -> Path:
                             "search_folds": sum(r.folds for r in rows),
                             "verification_folds": sum(r.success for r in rows),
                             "search_wall_seconds": sum(r.wall_seconds for r in rows),
+                            "mfe_seconds": sum(r.fold_seconds for r in rows),
+                            "energy_evaluations": sum(r.energy_evaluations for r in rows),
+                            "energy_seconds": sum(r.energy_seconds for r in rows),
+                            "overhead_seconds": sum(r.overhead_seconds for r in rows),
                         }
                     )
                 (run_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -284,13 +301,13 @@ if __name__ == "__main__":
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=ROOT / "runs")
     parser.add_argument("--limit", type=int, default=8)
-    parser.add_argument(
-        "--methods", nargs="+", choices=("random", "local"), default=["random", "local"]
-    )
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--budgets", nargs="+", type=int, default=[32, 128])
     parser.add_argument("--max-edits", type=int, default=3)
     parser.add_argument("--pool-size", type=int, default=4096)
     parser.add_argument("--seed", type=int, default=20261013)
+    parser.add_argument("--beam-width", type=int, default=8)
+    parser.add_argument("--beam-expansions", type=int, default=4)
     args = parser.parse_args()
     main(
         Config(
@@ -302,5 +319,7 @@ if __name__ == "__main__":
             args.max_edits,
             args.pool_size,
             args.seed,
+            args.beam_width,
+            args.beam_expansions,
         )
     )
