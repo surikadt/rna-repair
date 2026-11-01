@@ -8,6 +8,7 @@ from typing import Literal, TextIO
 import RNA
 
 from candidates import CompatibleSpace
+from folding import Fold, fold, model
 from problem import BASES, PAIRS, Edits, Instance, mutate, pairs
 
 Method = Literal["random", "local", "energy", "partner", "greedy", "beam", "portfolio"]
@@ -20,20 +21,6 @@ METHODS: tuple[Method, ...] = (
     "beam",
     "portfolio",
 )
-
-
-@dataclass(frozen=True)
-class Fold:
-    structure: str
-    energy: float
-
-
-def fold(sequence: str) -> Fold:
-    settings = RNA.md()
-    settings.temperature = 37.0
-    settings.dangles = 2
-    structure, energy = RNA.fold_compound(sequence, settings, RNA.OPTION_MFE).mfe()
-    return Fold(str(structure), float(energy))
 
 
 class Oracle:
@@ -108,10 +95,7 @@ class Oracle:
             energy = self.energy_cache[key]
         else:
             start = time.perf_counter()
-            settings = RNA.md()
-            settings.temperature = 37.0
-            settings.dangles = 2
-            value = RNA.fold_compound(sequence, settings, RNA.OPTION_EVAL_ONLY).eval_structure(
+            value = RNA.fold_compound(sequence, model(), RNA.OPTION_EVAL_ONLY).eval_structure(
                 structure
             )
             energy = int(round(100 * value))
@@ -277,6 +261,8 @@ class Result:
     energy_evaluations: int
     energy_cache_hits: int
     energy_seconds: float
+    pooled_candidates: int = 0
+    untested_pool_candidates: int = 0
     components: tuple["Result", ...] = ()
 
 
@@ -342,6 +328,8 @@ def search(
             sum(c.energy_evaluations for c in components),
             sum(c.energy_cache_hits for c in components),
             sum(c.energy_seconds for c in components),
+            sum(c.pooled_candidates for c in components),
+            sum(c.untested_pool_candidates for c in components),
             tuple(components),
         )
     oracle = Oracle(instance.id, method, budget, trace, portfolio_budget)
@@ -350,6 +338,8 @@ def search(
     space = CompatibleSpace(instance, max_edits)
     ranking = Ranking(instance, damaged, oracle)
     outcome = Outcome(() if not disruptive else None, "witness")
+    pooled = 0
+    tested = 0
     if disruptive and not any(space.counts[1:]):
         outcome = Outcome(None, "no_compatible_candidate_within_edit_budget")
     elif disruptive and method == "greedy":
@@ -360,6 +350,7 @@ def search(
         if method == "partner":
             space = CompatibleSpace(instance, max_edits, allowed=ranking.lost_positions)
         active = [k for k in range(1, max_edits + 1) if space.counts[k]]
+        pooled = sum(min(space.counts[k], pool_size) for k in active)
         outcome = Outcome(None, "candidate_pool_exhausted")
         for index, k in enumerate(active):
             if oracle.calls >= budget:
@@ -381,6 +372,7 @@ def search(
             for edits in candidates:
                 if oracle.calls >= budget or oracle.calls - before >= quota:
                     break
+                tested += 1
                 if oracle.get(mutate(instance.damaged, edits)).structure == instance.target:
                     outcome = Outcome(edits, "witness")
                     break
@@ -388,7 +380,12 @@ def search(
                 break
         if outcome.repair is None:
             outcome = Outcome(
-                None, "fold_budget" if oracle.calls >= budget else "candidate_pool_exhausted"
+                None,
+                "fold_budget"
+                if oracle.calls >= budget
+                else "shell_schedule_exhausted"
+                if tested < pooled
+                else "candidate_pool_exhausted",
             )
     wall_seconds = time.perf_counter() - start
     return Result(
@@ -410,4 +407,6 @@ def search(
         oracle.energy_calls,
         oracle.energy_hits,
         oracle.energy_seconds,
+        pooled,
+        pooled - tested,
     )

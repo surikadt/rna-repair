@@ -7,7 +7,8 @@ from dataclasses import replace
 import pytest
 
 from candidates import CompatibleSpace
-from heuristics import METHODS, Fold, Method, Oracle, Ranking, fold, search
+from folding import Fold, fold
+from heuristics import METHODS, Method, Oracle, Ranking, search
 from problem import BASES, PAIRS, Instance, mutate, pairs
 
 
@@ -176,3 +177,16 @@ def test_portfolio_spends_cold_preprocessing_calls_for_each_component() -> None:
     assert [e["component"] for e in initial] == ["energy", "local", "beam"]
     assert all(e["fold_index"] == 1 and not e["cached"] for e in initial)
     assert result.energy_evaluations > 0
+
+
+def test_shell_schedule_reports_unqueried_candidates_truthfully(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("heuristics.fold", lambda sequence: Fold("." * len(sequence), 0.0))
+    instance = Instance("quota", "quota", "train", "CCAAAGG", "((...))", frozenset({2, 3, 4}))
+    result = search(instance, "partner", 20, 3, 50, 17, io.StringIO())
+    assert result.compatible_counts == (1, 2, 9, 8)
+    assert result.folds == 19
+    assert result.stop_reason == "shell_schedule_exhausted"
+    assert result.pooled_candidates == 19
+    assert result.untested_pool_candidates == 1

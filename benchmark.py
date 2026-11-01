@@ -20,8 +20,10 @@ from uuid import uuid4
 
 import RNA
 
+from dataset import DEFAULT_MANIFEST, load_dataset
+from folding import model
 from heuristics import METHODS, Method, Oracle, Result, search
-from problem import load_instances, mutate
+from problem import mutate
 
 ROOT = Path(__file__).resolve().parent
 
@@ -38,6 +40,7 @@ class Config:
     seed: int
     beam_width: int = 8
     beam_expansions: int = 4
+    dataset_manifest: Path = DEFAULT_MANIFEST
 
 
 def main(config: Config) -> Path:
@@ -91,7 +94,7 @@ def main(config: Config) -> Path:
                     }
                     and (
                         p.suffix in {".py", ".toml", ".md", ".lock", ".ipynb"}
-                        or p.name == ".gitignore"
+                        or p.name in {".gitignore", "dataset.json"}
                     )
                 )
                 with tarfile.open(run_dir / "source.tar.gz", "w:gz") as archive:
@@ -137,14 +140,26 @@ def main(config: Config) -> Path:
                     "git": git_state,
                     "viennarna": RNA.__version__,
                     "fold_settings": {
-                        "temperature_C": 37,
-                        "dangles": 2,
-                        "parameters": "default Turner 2004",
+                        name: getattr(model(), name)
+                        for name in (
+                            "temperature",
+                            "dangles",
+                            "salt",
+                            "noLP",
+                            "noGU",
+                            "noGUclosure",
+                            "min_loop_size",
+                            "gquad",
+                            "circ",
+                            "energy_set",
+                            "special_hp",
+                        )
                     },
                     "indexing": "zero-based positions in internal objects and repair results",
                     "verification_folds": "separate fresh calls, excluded from search budgets",
                     "wall_time": "includes synchronous trace logging and candidate planning",
-                    "schema_version": 2,
+                    "schema_version": 3,
+                    "search_policy": "uniform-shell-v1; diagnostic stop-reason correction only",
                     "pool_policy": (
                         "same uniform feasible pool for random/local/energy; partner restricted"
                     ),
@@ -168,7 +183,12 @@ def main(config: Config) -> Path:
                     raise ValueError("Budgets must not be repeated")
                 input_copy = run_dir / "input.csv"
                 shutil.copyfile(config.input, input_copy)
-                instances = load_instances(input_copy, config.limit)
+                shutil.copyfile(config.dataset_manifest, run_dir / "dataset-manifest.json")
+                dataset = load_dataset(input_copy, config.limit, config.dataset_manifest)
+                instances = dataset.instances
+                (run_dir / "dataset-validation.json").write_text(
+                    json.dumps(asdict(dataset.validation), indent=2) + "\n"
+                )
                 (run_dir / "instances.json").write_text(
                     json.dumps(
                         [
@@ -199,8 +219,6 @@ def main(config: Config) -> Path:
                                     beam_width=config.beam_width,
                                     beam_expansions=config.beam_expansions,
                                 )
-                                output.write(json.dumps(asdict(result)) + "\n")
-                                output.flush()
                                 if result.repair is not None:
                                     edits = result.repair
                                     if (
@@ -218,6 +236,8 @@ def main(config: Config) -> Path:
                                         raise RuntimeError(
                                             f"Repair verification failed: {instance.id}"
                                         )
+                                output.write(json.dumps(asdict(result)) + "\n")
+                                output.flush()
                                 results.append(result)
                                 logger.info(
                                     "%s %s budget=%d folds=%d success=%s",
@@ -308,6 +328,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=20261013)
     parser.add_argument("--beam-width", type=int, default=8)
     parser.add_argument("--beam-expansions", type=int, default=4)
+    parser.add_argument("--dataset-manifest", type=Path, default=DEFAULT_MANIFEST)
     args = parser.parse_args()
     main(
         Config(
@@ -321,5 +342,6 @@ if __name__ == "__main__":
             args.seed,
             args.beam_width,
             args.beam_expansions,
+            args.dataset_manifest.resolve(),
         )
     )
