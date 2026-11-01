@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import RNA
 
+from candidates import ProposalPolicy
 from dataset import DEFAULT_MANIFEST, load_dataset
 from folding import model
 from heuristics import METHODS, Method, Oracle, Result, search
@@ -41,6 +42,7 @@ class Config:
     beam_width: int = 8
     beam_expansions: int = 4
     dataset_manifest: Path = DEFAULT_MANIFEST
+    proposal_policy: ProposalPolicy = "uniform"
 
 
 def main(config: Config) -> Path:
@@ -158,11 +160,10 @@ def main(config: Config) -> Path:
                     "indexing": "zero-based positions in internal objects and repair results",
                     "verification_folds": "separate fresh calls, excluded from search budgets",
                     "wall_time": "includes synchronous trace logging and candidate planning",
-                    "schema_version": 3,
-                    "search_policy": "uniform-shell-v1; diagnostic stop-reason correction only",
-                    "pool_policy": (
-                        "same uniform feasible pool for random/local/energy; partner restricted"
-                    ),
+                    "schema_version": 4,
+                    "search_policy": "equal-forward-shell-v1",
+                    "pool_policy": config.proposal_policy,
+                    "proposal_weight": "product 1/(1 + nearest backbone distance to focus)",
                     "timing": "overhead_seconds = wall - MFE - energy evaluation; includes logging",
                     "portfolio": (
                         "cold half energy, quarter local, remainder beam; unused calls to beam"
@@ -218,6 +219,7 @@ def main(config: Config) -> Path:
                                     trace,
                                     beam_width=config.beam_width,
                                     beam_expansions=config.beam_expansions,
+                                    proposal_policy=config.proposal_policy,
                                 )
                                 if result.repair is not None:
                                     edits = result.repair
@@ -329,6 +331,7 @@ if __name__ == "__main__":
     parser.add_argument("--beam-width", type=int, default=8)
     parser.add_argument("--beam-expansions", type=int, default=4)
     parser.add_argument("--dataset-manifest", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--proposal-policy", choices=("uniform", "mixed"), default="uniform")
     args = parser.parse_args()
     main(
         Config(
@@ -343,5 +346,6 @@ if __name__ == "__main__":
             args.beam_width,
             args.beam_expansions,
             args.dataset_manifest.resolve(),
+            cast(ProposalPolicy, args.proposal_policy),
         )
     )

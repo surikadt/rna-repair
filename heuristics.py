@@ -7,7 +7,7 @@ from typing import Literal, TextIO
 
 import RNA
 
-from candidates import CompatibleSpace
+from candidates import CompatibleSpace, PoolStats, ProposalPolicy, propose
 from folding import Fold, fold, model
 from problem import BASES, PAIRS, Edits, Instance, mutate, pairs
 
@@ -264,6 +264,8 @@ class Result:
     pooled_candidates: int = 0
     untested_pool_candidates: int = 0
     components: tuple["Result", ...] = ()
+    proposal_policy: ProposalPolicy = "uniform"
+    proposal_stats: tuple[PoolStats, ...] = ()
 
 
 def search(
@@ -278,6 +280,7 @@ def search(
     beam_width: int = 8,
     beam_expansions: int = 4,
     portfolio_budget: int | None = None,
+    proposal_policy: ProposalPolicy = "uniform",
 ) -> Result:
     start = time.perf_counter()
     if method == "portfolio":
@@ -303,6 +306,7 @@ def search(
                 beam_width=beam_width,
                 beam_expansions=beam_expansions,
                 portfolio_budget=budget,
+                proposal_policy=proposal_policy,
             )
             components.append(component)
             total += component.folds
@@ -331,6 +335,8 @@ def search(
             sum(c.pooled_candidates for c in components),
             sum(c.untested_pool_candidates for c in components),
             tuple(components),
+            proposal_policy=proposal_policy,
+            proposal_stats=tuple(s for c in components for s in c.proposal_stats),
         )
     oracle = Oracle(instance.id, method, budget, trace, portfolio_budget)
     damaged = oracle.get(instance.damaged)
@@ -340,6 +346,7 @@ def search(
     outcome = Outcome(() if not disruptive else None, "witness")
     pooled = 0
     tested = 0
+    proposal_stats: list[PoolStats] = []
     if disruptive and not any(space.counts[1:]):
         outcome = Outcome(None, "no_compatible_candidate_within_edit_budget")
     elif disruptive and method == "greedy":
@@ -356,7 +363,10 @@ def search(
             if oracle.calls >= budget:
                 break
             rng = random.Random(f"{seed}:pool:{instance.id}:{k}")
-            candidates = space.pool(k, pool_size, rng)
+            candidates, pool_stats = propose(
+                space, k, pool_size, rng, proposal_policy, ranking.focus
+            )
+            proposal_stats.append(pool_stats)
             if method == "random":
                 rng.shuffle(candidates)
             elif method == "energy":
@@ -409,4 +419,6 @@ def search(
         oracle.energy_seconds,
         pooled,
         pooled - tested,
+        proposal_policy=proposal_policy,
+        proposal_stats=tuple(proposal_stats),
     )

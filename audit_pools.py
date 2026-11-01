@@ -13,11 +13,12 @@ import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import RNA
 
-from candidates import CompatibleSpace
+from candidates import CompatibleSpace, ProposalPolicy, propose
 from dataset import DEFAULT_MANIFEST, load_dataset
 from folding import Fold
 from heuristics import Oracle, Ranking
@@ -94,6 +95,9 @@ def main(source_run: Path, limit: int, manifest: Path, output: Path = ROOT / "ru
                     if hashlib.sha256((source_run / name).read_bytes()).hexdigest() != expected:
                         raise ValueError(f"Source artifact checksum mismatch: {name}")
                 source_config = json.loads((source_run / "config.json").read_text())
+                policy = source_config.get("proposal_policy", "uniform")
+                if policy not in ("uniform", "mixed"):
+                    raise ValueError("Unknown source proposal policy")
                 with tarfile.open(source_run / "source.tar.gz") as archive:
                     member = archive.extractfile("candidates.py")
                     if member is None or member.read() != (ROOT / "candidates.py").read_bytes():
@@ -141,7 +145,14 @@ def main(source_run: Path, limit: int, manifest: Path, output: Path = ROOT / "ru
                         verification_folds = 0
                         for k in range(1, source_config["max_edits"] + 1):
                             rng = random.Random(f"{source_config['seed']}:pool:{instance.id}:{k}")
-                            pool = space.pool(k, source_config["pool_size"], rng)
+                            pool, pool_stats = propose(
+                                space,
+                                k,
+                                source_config["pool_size"],
+                                rng,
+                                cast(ProposalPolicy, policy),
+                                ranking.focus,
+                            )
                             random_order = list(pool)
                             rng.shuffle(random_order)
                             orders = {
@@ -180,6 +191,7 @@ def main(source_run: Path, limit: int, manifest: Path, output: Path = ROOT / "ru
                                     "pool_count": len(pool),
                                     "restoring_candidates": len(successes),
                                     "verified_witness": witness,
+                                    "proposal_stats": asdict(pool_stats),
                                     "first_restoring_rank": {
                                         name: next(
                                             (
