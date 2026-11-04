@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import gzip
 import hashlib
 import json
 import logging
@@ -43,6 +44,7 @@ class Config:
     beam_expansions: int = 4
     dataset_manifest: Path = DEFAULT_MANIFEST
     proposal_policy: ProposalPolicy = "uniform"
+    compress_trace: bool = False
 
 
 def main(config: Config) -> Path:
@@ -203,7 +205,11 @@ def main(config: Config) -> Path:
                 logger.info("Loaded %d development instances", len(instances))
                 results: list[Result] = []
                 with (
-                    (run_dir / "folds.jsonl").open("w", buffering=1) as trace,
+                    (
+                        gzip.open(run_dir / "folds.jsonl.gz", "wt", compresslevel=1)
+                        if config.compress_trace
+                        else (run_dir / "folds.jsonl").open("w", buffering=1)
+                    ) as trace,
                     (run_dir / "results.jsonl").open("w", buffering=1) as output,
                 ):
                     for instance in instances:
@@ -332,6 +338,7 @@ if __name__ == "__main__":
     parser.add_argument("--beam-expansions", type=int, default=4)
     parser.add_argument("--dataset-manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--proposal-policy", choices=("uniform", "mixed"), default="uniform")
+    parser.add_argument("--compress-trace", action="store_true")
     args = parser.parse_args()
     main(
         Config(
@@ -347,5 +354,6 @@ if __name__ == "__main__":
             args.beam_expansions,
             args.dataset_manifest.resolve(),
             cast(ProposalPolicy, args.proposal_policy),
+            args.compress_trace,
         )
     )

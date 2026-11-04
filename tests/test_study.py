@@ -57,3 +57,81 @@ def test_small_study_preserves_inputs_completes_all_seeds_and_audits_outputs(
     assert all(m["component_bootstrap_ci"] == [0, 0] for m in result["metrics"])
     with pytest.raises(ValueError, match="Only a prepared study"):
         execute(run)
+
+
+@pytest.mark.parametrize("disruptive", [False, True])
+def test_heuristic_study_freezes_all_methods_and_audits_compressed_traces(
+    tmp_path: Path,
+    prepared_dataset: tuple[Path, Path],
+    disruptive: bool,
+) -> None:
+    import hashlib
+
+    from folding import fold
+    from heuristic_results import summarize as summarize_heuristics
+    from heuristics import METHODS
+
+    _, manifest = prepared_dataset
+    if disruptive:
+        pool = manifest.parent / "source_pool.csv"
+        with pool.open() as stream:
+            rows = list(csv.DictReader(stream))
+        rows[0]["sequence"] = "GUUCUGGAACGCGCUUCUAUUAGGUAGUGCAUCUAUUUACAUCUCUUAGU"
+        rows[0]["target_structure"] = fold(rows[0]["sequence"]).structure
+        with pool.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        spec = json.loads(manifest.read_text())
+        spec["source_pool"]["sha256"] = hashlib.sha256(pool.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(spec))
+    excluded = tmp_path / "excluded.csv"
+    excluded.write_text("sequence_id\n")
+    run = prepare(tmp_path / "studies", 1, manifest, excluded, 2, study="heuristic")
+    plan = json.loads((run / "plan.json").read_text())
+    assert plan["methods"] == list(METHODS)
+    assert len(plan["jobs"]) == 21
+    assert plan["budgets"] == [32, 128, 512]
+    execute(run)
+    output = summarize_heuristics(run)
+    result = json.loads((output / "analysis.json").read_text())
+    assert result["records"] == 63
+    assert result["originals"] == result["components"] == 1
+    assert result["all_artifacts_and_counters_verified"]
+    assert result["disruptive"] == int(disruptive)
+    assert all(0 <= m["success_rate"] <= 1 for m in result["metrics"])
+    if disruptive:
+        assert len(result["paired_differences"]) == 63
+        for metric in result["metrics"]:
+            if metric["population"] == "disruptive":
+                assert metric["component_bootstrap_ci"] == [metric["success_rate"]] * 2
+    else:
+        assert all(m["success_rate"] == 1 for m in result["metrics"])
+    child = Path(json.loads((run / "child-results.jsonl").read_text().splitlines()[0])["path"])
+    assert (child / "folds.jsonl.gz").exists()
+    assert not (child / "folds.jsonl").exists()
+    with (child / "folds.jsonl.gz").open("ab") as stream:
+        stream.write(b"tampered")
+    with pytest.raises(AssertionError):
+        summarize_heuristics(run)
+
+
+def test_extra_exclusions_are_applied_before_cohort_selection(
+    tmp_path: Path,
+    prepared_dataset: tuple[Path, Path],
+) -> None:
+    _, manifest = prepared_dataset
+    excluded = tmp_path / "excluded.csv"
+    excluded.write_text("sequence_id\n")
+    extra = tmp_path / "previous-cohort.csv"
+    extra.write_text("sequence_id\nsource1\n")
+    with pytest.raises(ValueError, match="Not enough eligible"):
+        prepare(
+            tmp_path / "studies",
+            1,
+            manifest,
+            excluded,
+            1,
+            study="heuristic",
+            extra_exclusions=(extra,),
+        )

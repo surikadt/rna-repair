@@ -12,11 +12,12 @@ import traceback
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO, cast
+from typing import BinaryIO, Literal, cast
 from uuid import uuid4
 
 from candidates import ProposalPolicy
 from dataset import DEFAULT_MANIFEST
+from heuristics import METHODS
 from problem import BASES, mutate
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +27,7 @@ ROOT = Path(__file__).resolve().parent
 class Job:
     policy: ProposalPolicy
     seed: int
+    method: str = "energy"
 
 
 @dataclass
@@ -36,11 +38,21 @@ class Running:
     started: float
 
 
-def prepare(output: Path, count: int, manifest: Path, exclusions: Path, workers: int) -> Path:
+def prepare(
+    output: Path,
+    count: int,
+    manifest: Path,
+    exclusions: Path,
+    workers: int,
+    *,
+    study: Literal["proposal", "heuristic"] = "proposal",
+    extra_exclusions: tuple[Path, ...] = (),
+) -> Path:
     if min(count, workers) < 1:
         raise ValueError("Cohort count and workers must be positive")
+    version = "proposal-study-v1" if study == "proposal" else "heuristic-study-v1"
     run = output / (
-        "proposal-study-v1-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8]
+        version + "-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8]
     )
     run.mkdir(parents=True, exist_ok=False)
     (run / "status.json").write_text(json.dumps({"status": "preparing"}) + "\n")
@@ -52,6 +64,8 @@ def prepare(output: Path, count: int, manifest: Path, exclusions: Path, workers:
                 "manifest": str(manifest),
                 "exclusions": str(exclusions),
                 "command": sys.argv,
+                "study": study,
+                "extra_exclusions": [str(p) for p in extra_exclusions],
             },
             indent=2,
         )
@@ -75,13 +89,22 @@ def prepare(output: Path, count: int, manifest: Path, exclusions: Path, workers:
         frozen = json.loads(sources["frozen_problem"])
         exclusion_bytes = exclusions.read_bytes()
         excluded = {r["sequence_id"] for r in csv.DictReader(io.StringIO(exclusion_bytes.decode()))}
+        exclusion_sources = []
+        for index, path in enumerate(extra_exclusions):
+            content = path.read_bytes()
+            excluded.update(r["sequence_id"] for r in csv.DictReader(io.StringIO(content.decode())))
+            (run / f"extra-exclusions-{index}.csv").write_bytes(content)
+            exclusion_sources.append(
+                {"path": str(path), "sha256": hashlib.sha256(content).hexdigest()}
+            )
         rows = [
             r
             for r in csv.DictReader(io.StringIO(sources["source_pool"].decode()))
             if maps[r["source_component"]]["split"] == "train" and r["sequence_id"] not in excluded
         ]
         rows.sort(key=lambda r: r["sequence_id"])
-        random.Random(20261101).shuffle(rows)
+        cohort_seed = 20261101 if study == "proposal" else 20261104
+        random.Random(cohort_seed).shuffle(rows)
         if len(rows) < count:
             raise ValueError("Not enough eligible fresh train originals")
         selected = rows[:count]
@@ -125,23 +148,32 @@ def prepare(output: Path, count: int, manifest: Path, exclusions: Path, workers:
             for seed in (20261013, 20261014, 20261015)
             for policy in ("uniform", "mixed")
         ]
+        if study == "heuristic":
+            jobs = [
+                {"policy": "uniform", "seed": seed, "method": method}
+                for seed in (20261013, 20261014, 20261015)
+                for method in METHODS
+            ]
         random.Random(20261103).shuffle(jobs)
         plan = {
-            "version": "proposal-study-v1",
+            "version": version,
             "originals": count,
             "workers": workers,
-            "cohort_seed": 20261101,
+            "cohort_seed": cohort_seed,
             "mutation_seed": frozen["seed"],
             "proposal_seeds": [20261013, 20261014, 20261015],
-            "policies": ["uniform", "mixed"],
-            "budgets": [32, 128],
+            "policies": ["uniform", "mixed"] if study == "proposal" else ["uniform"],
+            "budgets": [32, 128] if study == "proposal" else [32, 128, 512],
             "method": "energy",
+            "methods": ["energy"] if study == "proposal" else list(METHODS),
+            "compress_trace": study == "heuristic",
             "pool_size": 4096,
             "maximum_repairs": 3,
             "cohort_sequence_ids": [r["sequence_id"] for r in generated],
             "cohort_components": [r["family_group"] for r in generated],
             "excluded_originals": len(excluded),
             "excluded_sha256": hashlib.sha256(exclusion_bytes).hexdigest(),
+            "extra_exclusions": exclusion_sources,
             "input_sha256": hashlib.sha256((run / "input.csv").read_bytes()).hexdigest(),
             "dataset_manifest": str(manifest.resolve()),
             "dataset_manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
@@ -166,6 +198,29 @@ def prepare(output: Path, count: int, manifest: Path, exclusions: Path, workers:
             "bootstrap_seed": 20261102,
             "wall_time": "concurrent child runs; not an isolated serial latency comparison",
         }
+        if study == "heuristic":
+            for key in ("method", "mixed_rule", "weight", "weighted_attempt_cap"):
+                del plan[key]
+            plan.update(
+                {
+                    "primary_budgets": [32, 128],
+                    "secondary_budgets": [512],
+                    "reference_method": "energy",
+                    "comparisons": (
+                        "all paired method differences; descriptive, no multiplicity correction"
+                    ),
+                    "length_bins": [[50, 79], [80, 109], [110, 150]],
+                    "paired_fraction_bins": [[0.0, 0.4], [0.4, 0.6], [0.6, 1.01]],
+                    "subgroups": (
+                        "fixed length and target paired-nucleotide fraction bins; exploratory"
+                    ),
+                    "repair_sizes": "witness sizes among successes, not proven minimum edit counts",
+                    "stopping": (
+                        "fixed cohort and three seeds; no outcome-dependent expansion or tuning"
+                    ),
+                    "held_out": False,
+                }
+            )
         (run / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
         (run / "metadata.json").write_text(
             json.dumps(
@@ -236,7 +291,10 @@ def execute(run: Path) -> None:
                 + "\n"
             )
             status.write_text(json.dumps({"status": "running"}) + "\n")
-            pending = [Job(cast(ProposalPolicy, j["policy"]), j["seed"]) for j in plan["jobs"]]
+            pending = [
+                Job(cast(ProposalPolicy, j["policy"]), j["seed"], j.get("method", "energy"))
+                for j in plan["jobs"]
+            ]
             (run / "jobs").mkdir()
             completed = []
             with (run / "child-results.jsonl").open("w", buffering=1) as results:
@@ -244,6 +302,8 @@ def execute(run: Path) -> None:
                     while pending and len(running) < plan["workers"]:
                         job = pending.pop(0)
                         label = f"{job.policy}-{job.seed}"
+                        if plan["version"] == "heuristic-study-v1":
+                            label = f"{job.method}-{job.seed}"
                         log = (run / "jobs" / f"{label}.log").open("wb")
                         command = [
                             sys.executable,
@@ -255,7 +315,7 @@ def execute(run: Path) -> None:
                             "--limit",
                             str(plan["originals"]),
                             "--methods",
-                            plan["method"],
+                            job.method,
                             "--budgets",
                             *[str(b) for b in plan["budgets"]],
                             "--seed",
@@ -267,6 +327,8 @@ def execute(run: Path) -> None:
                             "--dataset-manifest",
                             str(manifest),
                         ]
+                        if plan.get("compress_trace", False):
+                            command.append("--compress-trace")
                         process = subprocess.Popen(
                             command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT
                         )
@@ -281,6 +343,8 @@ def execute(run: Path) -> None:
                             continue
                         child.log.close()
                         label = f"{child.job.policy}-{child.job.seed}"
+                        if plan["version"] == "heuristic-study-v1":
+                            label = f"{child.job.method}-{child.job.seed}"
                         if code != 0:
                             raise RuntimeError(
                                 f"{label} failed with exit code {code}; inspect job log"
@@ -294,6 +358,7 @@ def execute(run: Path) -> None:
                             raise RuntimeError(f"{label} has no single completed child run")
                         record = {
                             "policy": child.job.policy,
+                            "method": child.job.method,
                             "seed": child.job.seed,
                             "path": str(paths[0]),
                             "elapsed_seconds": time.perf_counter() - child.started,
@@ -358,6 +423,8 @@ if __name__ == "__main__":
     prep = sub.add_parser("prepare")
     prep.add_argument("--count", type=int, default=128)
     prep.add_argument("--workers", type=int, default=4)
+    prep.add_argument("--study", choices=("proposal", "heuristic"), default="proposal")
+    prep.add_argument("--extra-exclude", type=Path, nargs="*", default=[])
     prep.add_argument("--output", type=Path, default=ROOT / "runs")
     prep.add_argument("--dataset-manifest", type=Path, default=DEFAULT_MANIFEST)
     prep.add_argument(
@@ -367,6 +434,7 @@ if __name__ == "__main__":
     )
     start = sub.add_parser("run")
     start.add_argument("directory", type=Path)
+    start.add_argument("--analyze", action="store_true")
     args = parser.parse_args()
     if args.action == "prepare":
         prepare(
@@ -375,6 +443,15 @@ if __name__ == "__main__":
             args.dataset_manifest.resolve(),
             args.exclude.resolve(),
             args.workers,
+            study=cast(Literal["proposal", "heuristic"], args.study),
+            extra_exclusions=tuple(p.resolve() for p in args.extra_exclude),
         )
     else:
         execute(args.directory.resolve())
+        if args.analyze:
+            plan = json.loads((args.directory / "plan.json").read_text())
+            if plan["version"] == "heuristic-study-v1":
+                from heuristic_results import summarize
+            else:
+                from proposal_results import summarize
+            summarize(args.directory.resolve())
