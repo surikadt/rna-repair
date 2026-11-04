@@ -390,7 +390,8 @@ def execute(run: Path) -> None:
                     {
                         p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                         for p in run.iterdir()
-                        if p.is_file() and p.name not in ("status.json", "console.log")
+                        if p.is_file()
+                        and p.name not in ("status.json", "console.log", "launcher.log")
                     },
                     indent=2,
                 )

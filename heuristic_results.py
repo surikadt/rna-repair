@@ -56,8 +56,32 @@ def interval(
 def analyze(run: Path, output: Path) -> None:
     if json.loads((run / "status.json").read_text())["status"] != "completed":
         raise ValueError("Study must be complete")
+    appended_logs = []
     for name, expected in json.loads((run / "artifacts.sha256.json").read_text()).items():
-        if checksum(run / name) != expected:
+        actual = checksum(run / name)
+        if actual == expected:
+            continue
+        if name == "launcher.log":
+            content = (run / name).read_bytes()
+            digest = hashlib.sha256()
+            prefix_bytes = 0
+            for line in content.splitlines(keepends=True):
+                digest.update(line)
+                prefix_bytes += len(line)
+                if digest.hexdigest() == expected:
+                    appended_logs.append(
+                        {
+                            "name": name,
+                            "verified_prefix_bytes": prefix_bytes,
+                            "appended_bytes": len(content) - prefix_bytes,
+                            "recorded_prefix_sha256": expected,
+                            "current_sha256": actual,
+                        }
+                    )
+                    break
+            else:
+                raise ValueError("Launcher log's recorded prefix changed")
+        else:
             raise ValueError(f"Changed master artifact: {name}")
     plan = json.loads((run / "plan.json").read_text())
     assert plan["version"] == "heuristic-study-v1"
@@ -314,6 +338,7 @@ def analyze(run: Path, output: Path) -> None:
         "verified_success_records": sum(o.success for o in observations),
         "offline_original_validation_folds": len(ids) * len(jobs),
         "all_artifacts_and_counters_verified": True,
+        "append_only_launcher_log_validation": appended_logs,
         "metrics": metrics,
         "paired_differences": differences,
         "interpretation": (

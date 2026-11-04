@@ -93,6 +93,13 @@ def test_heuristic_study_freezes_all_methods_and_audits_compressed_traces(
     assert len(plan["jobs"]) == 21
     assert plan["budgets"] == [32, 128, 512]
     execute(run)
+    if not disruptive:
+        frozen_log = b"Completed jobs\n"
+        (run / "launcher.log").write_bytes(frozen_log + b"Analysis starting\n")
+        manifest_path = run / "artifacts.sha256.json"
+        artifacts = json.loads(manifest_path.read_text())
+        artifacts["launcher.log"] = hashlib.sha256(frozen_log).hexdigest()
+        manifest_path.write_text(json.dumps(artifacts))
     output = summarize_heuristics(run)
     result = json.loads((output / "analysis.json").read_text())
     assert result["records"] == 63
@@ -107,6 +114,13 @@ def test_heuristic_study_freezes_all_methods_and_audits_compressed_traces(
                 assert metric["component_bootstrap_ci"] == [metric["success_rate"]] * 2
     else:
         assert all(m["success_rate"] == 1 for m in result["metrics"])
+        log_check = result["append_only_launcher_log_validation"][0]
+        assert log_check["verified_prefix_bytes"] == len(b"Completed jobs\n")
+        assert log_check["appended_bytes"] == len(b"Analysis starting\n")
+        (run / "launcher.log").write_bytes(b"Changed jobs\nAnalysis starting\n")
+        with pytest.raises(ValueError, match="recorded prefix changed"):
+            summarize_heuristics(run)
+        (run / "launcher.log").write_bytes(frozen_log + b"Analysis starting\n")
     child = Path(json.loads((run / "child-results.jsonl").read_text().splitlines()[0])["path"])
     assert (child / "folds.jsonl.gz").exists()
     assert not (child / "folds.jsonl").exists()
