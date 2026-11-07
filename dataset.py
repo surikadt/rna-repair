@@ -12,7 +12,7 @@ import RNA
 from folding import fold
 from problem import BASES, Instance, mutate
 
-DEFAULT_MANIFEST = Path(__file__).resolve().parent / "dataset.json"
+DEFAULT_MANIFEST = Path(__file__).resolve().parent / "data/splits-v1/train/manifest.json"
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,10 @@ def load_dataset(path: Path, limit: int, manifest: Path = DEFAULT_MANIFEST) -> D
         raise ValueError("Dataset validation requires ViennaRNA 2.7.2")
     manifest_bytes = manifest.read_bytes()
     spec = json.loads(manifest_bytes)
+    if spec.get("reservation", "train") != "train" or spec.get("sealed", False):
+        raise ValueError("Training loader refuses reserved or sealed data")
+    if manifest.resolve() == Path(__file__).resolve().parent / "dataset.json":
+        raise ValueError("Mixed historical archive is not a training input; run partitions.py")
     if spec["schema_version"] != 1:
         raise ValueError("Unsupported dataset manifest schema")
     sources: dict[str, bytes] = {}

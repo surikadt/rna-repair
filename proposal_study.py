@@ -73,6 +73,10 @@ def prepare(
     )
     try:
         spec = json.loads(manifest.read_bytes())
+        if spec.get("reservation", "train") != "train" or spec.get("sealed", False):
+            raise ValueError("Study preparation refuses reserved or sealed data")
+        if manifest.resolve() == ROOT / "dataset.json":
+            raise ValueError("Mixed historical archive is not a training input; run partitions.py")
         sources = {}
         source_hashes = {}
         for name in ("source_pool", "component_map", "frozen_problem"):
