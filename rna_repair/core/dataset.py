@@ -9,10 +9,10 @@ from pathlib import Path
 
 import RNA
 
-from folding import fold
-from problem import BASES, Instance, mutate
+from rna_repair.core.folding import fold
+from rna_repair.core.problem import BASES, Instance, mutate
 
-DEFAULT_MANIFEST = Path(__file__).resolve().parent / "data/splits-v1/train/manifest.json"
+DEFAULT_MANIFEST = Path(__file__).resolve().parents[2] / "data/splits-v1/train/manifest.json"
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,7 @@ def load_dataset(path: Path, limit: int, manifest: Path = DEFAULT_MANIFEST) -> D
     spec = json.loads(manifest_bytes)
     if spec.get("reservation", "train") != "train" or spec.get("sealed", False):
         raise ValueError("Training loader refuses reserved or sealed data")
-    if manifest.resolve() == Path(__file__).resolve().parent / "dataset.json":
+    if manifest.resolve() == Path(__file__).resolve().parents[2] / "dataset.json":
         raise ValueError("Mixed historical archive is not a training input; run partitions.py")
     if spec["schema_version"] != 1:
         raise ValueError("Unsupported dataset manifest schema")

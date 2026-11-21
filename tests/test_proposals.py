@@ -2,8 +2,8 @@ import random
 
 import pytest
 
-from candidates import CompatibleSpace, propose
-from problem import Instance
+from rna_repair.core.candidates import CompatibleSpace, propose
+from rna_repair.core.problem import Instance
 
 
 @pytest.mark.parametrize(

@@ -6,10 +6,10 @@ from dataclasses import replace
 
 import pytest
 
-from candidates import CompatibleSpace
-from folding import Fold, fold
-from heuristics import METHODS, Method, Oracle, Ranking, search
-from problem import BASES, PAIRS, Instance, mutate, pairs
+from rna_repair.core.candidates import CompatibleSpace
+from rna_repair.core.folding import Fold, fold
+from rna_repair.core.heuristics import METHODS, Method, Oracle, Ranking, search
+from rna_repair.core.problem import BASES, PAIRS, Instance, mutate, pairs
 
 
 def test_compatible_space_matches_full_neighborhood() -> None:
@@ -159,7 +159,7 @@ def test_beam_crosses_a_plateau_where_strict_greedy_stops(monkeypatch: pytest.Mo
     def scripted_fold(sequence: str) -> Fold:
         return Fold("(.....)" if sequence == "CAAAAAG" else ".......", 0.0)
 
-    monkeypatch.setattr("heuristics.fold", scripted_fold)
+    monkeypatch.setattr("rna_repair.core.heuristics.fold", scripted_fold)
     greedy_result = search(instance, "greedy", 100, 2, 100, 17, io.StringIO())
     beam_result = search(instance, "beam", 100, 2, 100, 17, io.StringIO())
     assert greedy_result.stop_reason == "greedy_local_minimum"
@@ -182,7 +182,9 @@ def test_portfolio_spends_cold_preprocessing_calls_for_each_component() -> None:
 def test_shell_schedule_reports_unqueried_candidates_truthfully(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("heuristics.fold", lambda sequence: Fold("." * len(sequence), 0.0))
+    monkeypatch.setattr(
+        "rna_repair.core.heuristics.fold", lambda sequence: Fold("." * len(sequence), 0.0)
+    )
     instance = Instance("quota", "quota", "train", "CCAAAGG", "((...))", frozenset({2, 3, 4}))
     result = search(instance, "partner", 20, 3, 50, 17, io.StringIO())
     assert result.compatible_counts == (1, 2, 9, 8)

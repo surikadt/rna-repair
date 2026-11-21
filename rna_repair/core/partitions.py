@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE_MANIFEST = ROOT / "dataset.json"
 PARTITIONS = ROOT / "data/splits-v1"
 

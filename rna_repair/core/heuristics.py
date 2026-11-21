@@ -2,16 +2,32 @@ import json
 import math
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, TextIO
 
 import RNA
 
-from candidates import CompatibleSpace, PoolStats, ProposalPolicy, propose
-from folding import Fold, fold, model
-from problem import BASES, PAIRS, Edits, Instance, mutate, pairs
+from rna_repair.core.candidate_pools import CandidatePools
+from rna_repair.core.candidates import CompatibleSpace, PoolStats, ProposalPolicy, propose
+from rna_repair.core.folding import Fold, fold, model
+from rna_repair.core.problem import BASES, PAIRS, Edits, Instance, mutate, pairs
 
-Method = Literal["random", "local", "energy", "partner", "greedy", "beam", "portfolio"]
+Method = Literal[
+    "random",
+    "local",
+    "energy",
+    "partner",
+    "greedy",
+    "beam",
+    "portfolio",
+    "boosted",
+    "mlp",
+    "gnn",
+    "gnn_energy",
+    "feedback",
+    "feedback_static",
+]
 METHODS: tuple[Method, ...] = (
     "random",
     "local",
@@ -281,7 +297,42 @@ def search(
     beam_expansions: int = 4,
     portfolio_budget: int | None = None,
     proposal_policy: ProposalPolicy = "uniform",
+    pools: CandidatePools | None = None,
+    order_candidates: Callable[[Ranking, list[Edits]], list[Edits]] | None = None,
+    observe_candidate: Callable[[Edits, Fold], None] | None = None,
+    rerank_every: int = 0,
 ) -> Result:
+    if pools is not None and (
+        pools.instance != instance
+        or pools.seed != seed
+        or pools.cap != pool_size
+        or max_edits != 3
+        or proposal_policy != "uniform"
+        or method
+        not in ("energy", "boosted", "mlp", "gnn", "gnn_energy", "feedback", "feedback_static")
+    ):
+        raise ValueError("Saved pools require matched uniform Energy/learned inputs")
+    if method in ("boosted", "mlp", "gnn", "gnn_energy", "feedback", "feedback_static") and (
+        pools is None or order_candidates is None
+    ):
+        raise ValueError("Learned search requires saved pools and a scorer")
+    if order_candidates is not None and method not in (
+        "energy",
+        "boosted",
+        "mlp",
+        "gnn",
+        "gnn_energy",
+        "feedback",
+        "feedback_static",
+    ):
+        raise ValueError("Custom ordering is restricted to Energy/learned pool comparisons")
+    if rerank_every < 0 or (
+        rerank_every
+        and (method != "feedback" or order_candidates is None or observe_candidate is None)
+    ):
+        raise ValueError("Feedback refresh requires a scorer and charged observations")
+    if observe_candidate is not None and method != "feedback":
+        raise ValueError("Only feedback search may consume candidate responses")
     start = time.perf_counter()
     if method == "portfolio":
         components = []
@@ -363,11 +414,20 @@ def search(
             if oracle.calls >= budget:
                 break
             rng = random.Random(f"{seed}:pool:{instance.id}:{k}")
-            candidates, pool_stats = propose(
-                space, k, pool_size, rng, proposal_policy, ranking.focus
-            )
+            if pools is None:
+                candidates, pool_stats = propose(
+                    space, k, pool_size, rng, proposal_policy, ranking.focus
+                )
+            else:
+                candidates = list(pools.shells[k - 1])
+                pool_stats = PoolStats(k, len(candidates), len(candidates), 0, 0, 0)
             proposal_stats.append(pool_stats)
-            if method == "random":
+            if order_candidates is not None:
+                ordered = order_candidates(ranking, candidates.copy())
+                if len(ordered) != len(candidates) or set(ordered) != set(candidates):
+                    raise ValueError("Scorer must return a permutation of the fixed pool")
+                candidates = ordered
+            elif method == "random":
                 rng.shuffle(candidates)
             elif method == "energy":
                 candidates.sort(key=ranking.energy)
@@ -379,13 +439,32 @@ def search(
                 )
             quota = max(1, (budget - oracle.calls) // (len(active) - index))
             before = oracle.calls
-            for edits in candidates:
+            cursor = 0
+            while cursor < len(candidates):
                 if oracle.calls >= budget or oracle.calls - before >= quota:
                     break
+                edits = candidates[cursor]
+                cursor += 1
                 tested += 1
-                if oracle.get(mutate(instance.damaged, edits)).structure == instance.target:
+                prediction = oracle.get(mutate(instance.damaged, edits))
+                if prediction.structure == instance.target:
                     outcome = Outcome(edits, "witness")
                     break
+                if observe_candidate is not None:
+                    observe_candidate(edits, prediction)
+                if (
+                    rerank_every
+                    and (oracle.calls - before) % rerank_every == 0
+                    and oracle.calls < budget
+                    and oracle.calls - before < quota
+                    and cursor < len(candidates)
+                ):
+                    assert order_candidates is not None
+                    remaining = candidates[cursor:]
+                    ordered = order_candidates(ranking, remaining.copy())
+                    if len(ordered) != len(remaining) or set(ordered) != set(remaining):
+                        raise ValueError("Feedback must permute only untested pool candidates")
+                    candidates[cursor:] = ordered
             if outcome.repair is not None:
                 break
         if outcome.repair is None:

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from dataset import load_dataset
-from partitions import build, internal_split
-from proposal_study import prepare
+from rna_repair.core.dataset import load_dataset
+from rna_repair.core.partitions import build, internal_split
+from rna_repair.studies.proposal_study import prepare
 
 
 def test_sources_are_physically_separated_and_reserved_manifests_rejected(

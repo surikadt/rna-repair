@@ -21,12 +21,13 @@ from uuid import uuid4
 
 import RNA
 
-from dataset import DEFAULT_MANIFEST, load_dataset
-from folding import fold
-from partitions import internal_split
-from problem import BASES, PAIRS, Edits, Instance, mutate, pairs
+from rna_repair.core.dataset import DEFAULT_MANIFEST, load_dataset
+from rna_repair.core.folding import fold
+from rna_repair.core.partitions import internal_split
+from rna_repair.core.problem import BASES, PAIRS, Edits, Instance, mutate, pairs
+from rna_repair.source import project_source_files
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE_RUN = ROOT / "runs/heuristic-study-v1-20261104T090444-80ff9280"
 Subset = Literal["fit", "dev"]
 
@@ -93,7 +94,7 @@ def prepare(source: Path, output: Path, count: int, manifest: Path) -> Path:
             writer.writeheader()
             writer.writerows(selected)
         assignments = {r["instance_id"]: internal_split(r["family_group"]) for r in selected}
-        files = [*sorted(ROOT.glob("*.py")), ROOT / "pyproject.toml", ROOT / "uv.lock"]
+        files = project_source_files(ROOT)
         plan = {
             "version": "supervision-pilot-v1",
             "originals": count,
@@ -127,7 +128,7 @@ def prepare(source: Path, output: Path, count: int, manifest: Path) -> Path:
                 "independently refold every unique positive candidate before publication"
             ),
             "held_out_access": "none; official validation/test/quarantine remain sealed",
-            "code_sha256": {p.name: checksum(p) for p in files},
+            "code_sha256": {str(p.relative_to(ROOT)): checksum(p) for p in files},
         }
         (run / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
         (run / "metadata.json").write_text(
@@ -147,7 +148,7 @@ def prepare(source: Path, output: Path, count: int, manifest: Path) -> Path:
         )
         with tarfile.open(run / "source.tar.gz", "w:gz") as archive:
             for path in files:
-                archive.add(path, arcname=path.name)
+                archive.add(path, arcname=str(path.relative_to(ROOT)))
         (run / "status.json").write_text(json.dumps({"status": "prepared"}) + "\n")
         print(run, flush=True)
         return run

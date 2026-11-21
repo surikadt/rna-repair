@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dataset import load_dataset
+from rna_repair.core.dataset import load_dataset
 
 
 def test_prepared_input_is_validated_and_search_inputs_stay_public(

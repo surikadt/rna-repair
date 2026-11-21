@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from problem import BASES, mutate
+from rna_repair.core.problem import BASES, mutate
 
 
 @pytest.fixture

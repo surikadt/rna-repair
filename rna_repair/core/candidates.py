@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
-from problem import BASES, PAIRS, Edits, Instance, pairs
+from rna_repair.core.problem import BASES, PAIRS, Edits, Instance, pairs
 
 ProposalPolicy = Literal["uniform", "mixed"]
 

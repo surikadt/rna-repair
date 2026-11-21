@@ -8,11 +8,11 @@ from typing import cast
 
 import pytest
 
-from folding import fold
-from partitions import build, internal_split
-from proposal_study import execute as execute_study
-from proposal_study import prepare as prepare_study
-from supervision import Subset, execute, load_examples, prepare
+from rna_repair.core.folding import fold
+from rna_repair.core.partitions import build, internal_split
+from rna_repair.core.supervision import Subset, execute, load_examples, prepare
+from rna_repair.studies.proposal_study import execute as execute_study
+from rna_repair.studies.proposal_study import prepare as prepare_study
 
 
 def test_pilot_reuses_actual_folded_labels_and_guards_internal_subsets(

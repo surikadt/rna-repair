@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from proposal_results import component_bootstrap, summarize
-from proposal_study import execute, prepare
+from rna_repair.studies.proposal_results import component_bootstrap, summarize
+from rna_repair.studies.proposal_study import execute, prepare
 
 
 def test_component_bootstrap_preserves_original_weighting_inside_resampled_blocks() -> None:
@@ -67,9 +67,9 @@ def test_heuristic_study_freezes_all_methods_and_audits_compressed_traces(
 ) -> None:
     import hashlib
 
-    from folding import fold
-    from heuristic_results import summarize as summarize_heuristics
-    from heuristics import METHODS
+    from rna_repair.core.folding import fold
+    from rna_repair.core.heuristics import METHODS
+    from rna_repair.studies.heuristic_results import summarize as summarize_heuristics
 
     _, manifest = prepared_dataset
     if disruptive:
