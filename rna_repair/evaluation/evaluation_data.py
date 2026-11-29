@@ -32,47 +32,32 @@ def access_guard(
         return
     if reservation not in ("validation", "test"):
         raise ValueError("Quarantine and unknown reservations are excluded")
+    if reservation == "test":
+        raise ValueError(
+            "Test remains sealed; separate final-test initiation and readiness required"
+        )
     if initiation is None:
         raise ValueError("Reserved evaluation requires explicit recorded user initiation")
     record = json.loads(initiation.read_text())
     if (
         record.get("registry_sha256") != checksum(registry)
-        or record.get("reservations") != ["validation", "test"]
+        or record.get("reservations") != ["validation"]
+        or json.loads(registry.read_text()).get("execution_scope") != ["validation"]
         or not isinstance(record.get("user_instruction"), str)
         or not record["user_instruction"].strip()
     ):
         raise ValueError("Initiation must record the user's scope and exact protocol registry")
-    if reservation == "test":
-        if validation is None:
-            raise ValueError("Test requires a completed independently audited validation run")
-        config = json.loads((validation / "config.json").read_text())
-        status = json.loads((validation / "status.json").read_text())
-        if (
-            config["reservation"] != "validation"
-            or config["registry_sha256"] != checksum(registry)
-            or config["initiation_sha256"] != checksum(initiation)
-            or status["status"] != "completed"
-        ):
-            raise ValueError("Validation identity or completion does not match")
-        from rna_repair.evaluation.evaluation_results import verify_artifacts
+    readiness_name = record.get("readiness")
+    if not isinstance(readiness_name, str):
+        raise ValueError("Validation initiation requires pinned validation-only readiness")
+    readiness = Path(readiness_name)
+    if checksum(readiness) != record.get("readiness_sha256"):
+        raise ValueError("Validation readiness changed after initiation")
+    from rna_repair.evaluation.evaluation_launch import preflight
 
-        verify_artifacts(validation)
-        audit = json.loads((validation / "audit.json").read_text())
-        if audit.get("passed") is not True or audit.get("records") != config["expected_records"]:
-            raise ValueError("Validation integrity audit has not passed")
-        if validation_audit is None:
-            raise ValueError("Test requires the independent saved validation audit")
-        verify_artifacts(validation_audit)
-        audit_config = json.loads((validation_audit / "config.json").read_text())
-        checked = json.loads((validation_audit / "checks.json").read_text())
-        if (
-            Path(audit_config["source"]).resolve() != validation.resolve()
-            or audit_config["source_manifest_sha256"]
-            != checksum(validation / "artifacts.sha256.json")
-            or checked.get("passed") is not True
-            or checked.get("records") != config["expected_records"]
-        ):
-            raise ValueError("Independent validation audit identity or completion differs")
+    ready = preflight(readiness)
+    if ready["registry_sha256"] != checksum(registry):
+        raise ValueError("Readiness belongs to another protocol registry")
 
 
 def originals(

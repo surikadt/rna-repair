@@ -11,6 +11,8 @@ import pytest
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 import rna_repair.evaluation.evaluation_data as evaluation_data
+import rna_repair.evaluation.evaluation_launch as launcher
+import rna_repair.evaluation.evaluation_results as results_module
 import rna_repair.evaluation.frozen_evaluation as evaluator
 from rna_repair.core.candidate_pools import checksum
 from rna_repair.core.folding import fold
@@ -117,79 +119,71 @@ def test_reserved_guard_runs_before_any_source_or_fold(
     assert json.loads((run / "status.json").read_text())["status"] == "failed"
 
 
-def test_test_guard_requires_matching_audited_validation(tmp_path: Path) -> None:
+def test_validation_initiation_cannot_authorize_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     registry = tmp_path / "registry.json"
-    registry.write_text("{}")
-    initiation = tmp_path / "initiation.json"
-    initiation.write_text(
-        json.dumps(
-            {
-                "registry_sha256": checksum(registry),
-                "reservations": ["validation", "test"],
-                "user_instruction": "Begin the frozen formal evaluation",
-            }
-        )
-    )
-    with pytest.raises(ValueError, match="completed independently audited"):
-        access_guard("test", registry, initiation, None)
-    initiation.write_text(
-        json.dumps(
-            {
-                "registry_sha256": "changed",
-                "reservations": ["validation", "test"],
-                "user_instruction": "Begin",
-            }
-        )
-    )
-    with pytest.raises(ValueError, match="exact protocol"):
-        access_guard("validation", registry, initiation, None)
-
-
-def test_test_requires_independent_audit_bound_to_validation(tmp_path: Path) -> None:
-    registry = tmp_path / "registry.json"
-    registry.write_text("{}")
+    evaluator.write(registry, {"execution_scope": ["validation"]})
     initiation = tmp_path / "initiation.json"
     evaluator.write(
         initiation,
         {
             "registry_sha256": checksum(registry),
-            "reservations": ["validation", "test"],
-            "user_instruction": "Begin formal evaluation",
+            "reservations": ["validation"],
+            "user_instruction": "Run validation only; test stays sealed",
         },
     )
-    validation = tmp_path / "validation-run"
-    validation.mkdir()
-    evaluator.write(
-        validation / "config.json",
-        {
-            "reservation": "validation",
-            "registry_sha256": checksum(registry),
-            "initiation_sha256": checksum(initiation),
-            "expected_records": 9,
-        },
-    )
-    evaluator.write(validation / "audit.json", {"passed": True, "records": 9})
-    evaluator.write(validation / "artifacts.sha256.json", evaluator.artifact_manifest(validation))
-    evaluator.write(validation / "status.json", {"status": "completed"})
-    with pytest.raises(ValueError, match="independent saved"):
-        access_guard("test", registry, initiation, validation)
-    reviewed = tmp_path / "independent-audit"
-    reviewed.mkdir()
-    evaluator.write(
-        reviewed / "config.json",
-        {
-            "source": str(validation),
-            "source_manifest_sha256": checksum(validation / "artifacts.sha256.json"),
-        },
-    )
-    evaluator.write(reviewed / "checks.json", {"passed": True, "records": 9})
-    evaluator.write(reviewed / "artifacts.sha256.json", evaluator.artifact_manifest(reviewed))
-    evaluator.write(reviewed / "status.json", {"status": "completed"})
-    access_guard("test", registry, initiation, validation, reviewed)
-    evaluator.write(reviewed / "checks.json", {"passed": False, "records": 9})
-    evaluator.write(reviewed / "artifacts.sha256.json", evaluator.artifact_manifest(reviewed))
-    with pytest.raises(ValueError, match="audit identity"):
-        access_guard("test", registry, initiation, validation, reviewed)
+    with pytest.raises(ValueError, match="pinned validation-only readiness"):
+        access_guard("validation", registry, initiation, None)
+    readiness = tmp_path / "readiness.json"
+    evaluator.write(readiness, {"registry_sha256": checksum(registry)})
+    record = json.loads(initiation.read_text())
+    record.update(readiness=str(readiness), readiness_sha256=checksum(readiness))
+    evaluator.write(initiation, record)
+    monkeypatch.setattr(launcher, "preflight", lambda path: json.loads(path.read_text()))
+    access_guard("validation", registry, initiation, None)
+    readiness.write_text("changed")
+    with pytest.raises(ValueError, match="readiness changed"):
+        access_guard("validation", registry, initiation, None)
+    evaluator.write(readiness, {"registry_sha256": checksum(registry)})
+    with pytest.raises(ValueError, match="Test remains sealed"):
+        access_guard(
+            "test",
+            registry,
+            initiation,
+            tmp_path / "completed-validation",
+            tmp_path / "passed-independent-audit",
+        )
+    for scope in (["validation", "test"], ["test"], []):
+        record = json.loads(initiation.read_text())
+        record["reservations"] = scope
+        evaluator.write(initiation, record)
+        with pytest.raises(ValueError, match="exact protocol"):
+            access_guard("validation", registry, initiation, None)
+        with pytest.raises(ValueError, match="Test remains sealed"):
+            access_guard("test", registry, initiation, None)
+
+
+def test_validation_requires_matching_scope_and_registry(tmp_path: Path) -> None:
+    registry = tmp_path / "registry.json"
+    evaluator.write(registry, {"execution_scope": ["validation", "test"]})
+    initiation = tmp_path / "initiation.json"
+    record = {
+        "registry_sha256": checksum(registry),
+        "reservations": ["validation"],
+        "user_instruction": "Validation only",
+    }
+    evaluator.write(initiation, record)
+    with pytest.raises(ValueError, match="exact protocol"):
+        access_guard("validation", registry, initiation, None)
+    evaluator.write(registry, {"execution_scope": ["validation"]})
+    with pytest.raises(ValueError, match="exact protocol"):
+        access_guard("validation", registry, initiation, None)
+    record["registry_sha256"] = checksum(registry)
+    record["user_instruction"] = " "
+    evaluator.write(initiation, record)
+    with pytest.raises(ValueError, match="exact protocol"):
+        access_guard("validation", registry, initiation, None)
 
 
 def test_cohort_selection_is_outcome_blind_and_damage_is_single_draw() -> None:
@@ -334,7 +328,12 @@ def test_initiation_does_not_open_or_bypass_sealed_sources(
     registry = tmp_path / "gate-registry.json"
     registry.write_text(
         json.dumps(
-            {"reserved_metadata": {"validation": {"manifest_sha256": checksum(reserved_manifest)}}}
+            {
+                "execution_scope": ["validation"],
+                "reserved_metadata": {
+                    "validation": {"manifest_sha256": checksum(reserved_manifest)}
+                },
+            }
         )
     )
     initiation = tmp_path / "initiation.json"
@@ -342,11 +341,17 @@ def test_initiation_does_not_open_or_bypass_sealed_sources(
         json.dumps(
             {
                 "registry_sha256": checksum(registry),
-                "reservations": ["validation", "test"],
+                "reservations": ["validation"],
                 "user_instruction": "Begin formal evaluation",
             }
         )
     )
+    readiness = tmp_path / "readiness.json"
+    evaluator.write(readiness, {"registry_sha256": checksum(registry)})
+    record = json.loads(initiation.read_text())
+    record.update(readiness=str(readiness), readiness_sha256=checksum(readiness))
+    evaluator.write(initiation, record)
+    monkeypatch.setattr(launcher, "preflight", lambda path: json.loads(path.read_text()))
     monkeypatch.setattr(evaluation_data, "ROOT", tmp_path)
     source = tmp_path / "source.csv"
     source.chmod(0)
@@ -427,3 +432,27 @@ def test_mixed_archive_rejected_before_source_read(
     monkeypatch.setattr(evaluation_data, "ROOT", tmp_path)
     with pytest.raises(ValueError, match="Mixed historical"):
         originals(tmp_path / "dataset.json", "train")
+
+
+@pytest.mark.parametrize("entry", ["execute", "audit", "saved_audit", "shard"])
+def test_test_resume_and_audit_reject_before_payload_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    master = tmp_path / "test-master"
+    master.mkdir()
+    evaluator.write(master / "config.json", {"reservation": "test"})
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("Test payload accessed before scope rejection")
+
+    monkeypatch.setattr(evaluator, "checksum", forbidden)
+    monkeypatch.setattr(results_module, "verify_artifacts", forbidden)
+    with pytest.raises(ValueError, match="Test remains sealed"):
+        if entry == "execute":
+            evaluator.execute(master)
+        elif entry == "shard":
+            evaluator.evaluate_shard(master, tmp_path / "shard", [], 0, {})
+        elif entry == "audit":
+            results_module.audit_master(master)
+        else:
+            results_module.saved_audit(master, tmp_path / "audits")

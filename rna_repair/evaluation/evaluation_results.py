@@ -22,7 +22,7 @@ from rna_repair.analysis.structural_analysis import (
 from rna_repair.core.candidate_pools import checksum, load
 from rna_repair.core.folding import Fold
 from rna_repair.core.problem import PAIRS, Edits, mutate, pairs
-from rna_repair.evaluation.frozen_evaluation import Model, models, read_instances
+from rna_repair.evaluation.frozen_evaluation import Model, check_access, models, read_instances
 from rna_repair.models.feedback_ranker import Observation, candidate_arrays, feedback_features
 from rna_repair.models.graph_ranker import GraphScorer
 from rna_repair.models.ranking_features import EnergyFeatures
@@ -667,6 +667,7 @@ def summarize(master: Path, rows: list[dict[str, Any]]) -> dict[str, object]:
 
 
 def audit_master(master: Path) -> dict[str, object]:
+    check_access(master)
     verify_artifacts(master)
     estimators = models(master)
     config = json.loads((master / "config.json").read_text())
@@ -713,6 +714,7 @@ def audit_master(master: Path) -> dict[str, object]:
 
 
 def saved_audit(master: Path, output: Path) -> Path:
+    check_access(master)
     destination = output / f"evaluation-audit-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid4().hex[:8]}"
     destination.mkdir(parents=True, exist_ok=False)
     print(destination, flush=True)

@@ -292,6 +292,7 @@ def prepare(
 def evaluate_shard(
     master: Path, shard: Path, ids: list[str], offset: int, estimators: Mapping[str, Model]
 ) -> None:
+    check_access(master)
     config = json.loads((master / "config.json").read_text())
     instances = [i for i in read_instances(master / "instances.json") if i.id in ids]
     write(
@@ -411,9 +412,20 @@ def evaluate_shard(
         raise
 
 
+def check_access(master: Path) -> None:
+    config = json.loads((master / "config.json").read_text())
+    access_guard(
+        config["reservation"],
+        master / "registry.json",
+        master / "initiation.json" if config.get("initiation_sha256") else None,
+        None,
+    )
+
+
 def execute(master: Path) -> None:
     from rna_repair.evaluation.evaluation_results import summarize, verify_artifacts
 
+    check_access(master)
     status = json.loads((master / "status.json").read_text())["status"]
     if status not in ("prepared", "running", "failed", "interrupted"):
         raise ValueError(
@@ -426,13 +438,6 @@ def execute(master: Path) -> None:
     for name, expected in config["code_sha256"].items():
         if checksum(ROOT / name) != expected:
             raise ValueError("Evaluator changed since preparation")
-    access_guard(
-        config["reservation"],
-        master / "registry.json",
-        master / "initiation.json" if config["initiation_sha256"] else None,
-        Path(config["validation"]) if config["validation"] else None,
-        Path(config["validation_audit"]) if config["validation_audit"] else None,
-    )
     estimators = models(master)
     if any(isinstance(m, GraphScorer) for m in estimators.values()):
         configure_cuda(20261109)
