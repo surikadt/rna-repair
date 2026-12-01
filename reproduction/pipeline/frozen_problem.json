@@ -1,0 +1,34 @@
+{
+  "version": "multi-repair-v1",
+  "seed": 20261013,
+  "source": "official Rfam 15.1 SEED family regions",
+  "length": [
+    50,
+    150
+  ],
+  "frozen_mutations": 3,
+  "protocol": "joint-uniform A",
+  "maximum_repairs": 3,
+  "source_eligible_originals": 71122,
+  "safe_split_originals": {
+    "train": 52387,
+    "validation": 9949,
+    "test": 8593,
+    "quarantine": 193
+  },
+  "acceptance_full_population": "every single preassigned draw, including unchanged-MFE and obstruction cases",
+  "acceptance_disruptive": "F(x_mut) != target",
+  "acceptance_learning_population": "joint disruption and no frozen incompatible target pair; no repair-success filter",
+  "per_original_damage_draws": 1,
+  "global_attempt_cap": "min(split pool size, 2 * requested accepted examples); report shortfall, never redraw an original",
+  "model_inputs": [
+    "damaged_sequence",
+    "target_structure",
+    "frozen_positions",
+    "repair_budget",
+    "optional uniformly charged damaged MFE"
+  ],
+  "primary_learning_question": "target-conditioned joint repair proposal/ranking under 32/128 folding budgets; ML advantage not yet demonstrated",
+  "architecture_decision": "deferred; no evidence specifically requiring RL or a large Transformer",
+  "evaluation": "representative full/disruptive distribution plus separate feasibility-certified subset; family components reserved before damage; no baseline-failure test filter"
+}

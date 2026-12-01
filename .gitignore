@@ -14,4 +14,8 @@ archive/
 data/
 checkpoints/
 *.log
+/reproduction/pipeline/*.csv
+/reproduction/pipeline/*.json
+!/reproduction/pipeline/config.json
+!/reproduction/pipeline/frozen_problem.json
 

@@ -1,0 +1,35 @@
+{
+  "inventory": {
+    "dangles": 2,
+    "mutations_per_sequence": 2,
+    "one_edit_predicted_seconds_gate": 180,
+    "one_edit_seconds_limit": 120,
+    "seed": 20261011,
+    "split_fractions": [
+      0.7,
+      0.15,
+      0.15
+    ],
+    "temperature_C": 37,
+    "viennarna_version": "2.7.2",
+    "near_identity_guard": 0.9,
+    "stratified_over_500_sequences": 6,
+    "stratified_sequences_per_bin": 16,
+    "uniform_range": [
+      50,
+      500
+    ],
+    "uniform_sequences": 96
+  },
+  "screen": {
+    "damage_draws_per_original": 2,
+    "development_split": "train",
+    "hard_selection_trial": 0,
+    "maximum_screened_originals": 6000,
+    "sampling_batch_originals": 256,
+    "seed": 20261012,
+    "target_hard_originals": 500,
+    "viennarna": "2.7.2",
+    "workers": 4
+  }
+}
